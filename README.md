@@ -1,8 +1,8 @@
 # zerotier-docker
 
 Container image of [ZeroTier One](https://github.com/zerotier/ZeroTierOne), built
-from the official upstream source tag with your own Docker engine — no GitHub
-Actions, no prebuilt-image dependency.
+from the official upstream source tag — automatically via GitHub Actions
+(→ GHCR), with a local-build fallback for the home lab.
 
 ## Why this exists
 
@@ -16,9 +16,32 @@ unanswered since Oct 2025. The in-repo `zerotier-containerized` Dockerfile is al
 stale (1.8.6 on Debian buster, EOL).
 
 This repository builds the requested upstream **release source tag** on a current
-Debian base, using the local docker engine (originally built on Unraid).
+Debian base.
 
-## Build
+## Image
+
+```
+ghcr.io/qubex22/zerotier-docker:<version>    # e.g. 1.16.2
+ghcr.io/qubex22/zerotier-docker:latest       # most recently built version
+```
+
+Platform: `linux/amd64` (arm64 can be enabled by adding it to `PLATFORMS` in the
+workflow; it builds under QEMU and is slow).
+
+## Automatic builds (GitHub Actions)
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml):
+
+1. Runs **daily**, on every push to `main`, and on manual dispatch.
+2. Resolves the latest stable upstream release tag via the GitHub API.
+3. Skips the build if `ghcr.io/qubex22/zerotier-docker:<version>` already exists.
+4. Otherwise builds (`--build-arg ZT_VERSION=<version>`) and pushes `<version>`
+   and `latest` to GHCR.
+
+Manual build of a specific version: **Actions → build → Run workflow**, set
+`version` (e.g. `1.16.2`) and optionally `force` to rebuild an existing tag.
+
+## Local build (fallback, e.g. Unraid)
 
 ```sh
 ./build.sh                # latest upstream stable release
@@ -27,43 +50,34 @@ FORCE=1 ./build.sh        # rebuild even if the tag exists
 ```
 
 - Idempotent: exits quickly if `zerotier-docker:<version>` already exists.
-- The build compiles ZeroTier One from the release tarball (incl. the Rust-based
-  `zeroidc` component for SSO support) and produces `zerotier-docker:<version>`
-  and `:latest`.
-- After building it starts a throwaway container and verifies
-  `zerotier-cli info` reports the expected version (smoke test).
-- Log: `build.log` in the repo directory.
-
-Verified: builds 1.16.2 from source, daemon reports `200 info <addr> 1.16.2`.
-
-### Scheduling (optional)
-
-Nothing is scheduled by default. On Unraid, add `build.sh` as a
-[User Scripts](https://forums.unraid.net/topic/97319-plugins-user-scripts/) entry
-and give it a daily or weekly schedule; the idempotency check makes it a no-op
-between upstream releases.
+- Compiles ZeroTier One from the release tarball (incl. the Rust-based `zeroidc`
+  component for SSO support) and produces `zerotier-docker:<version>` + `:latest`.
+- Smoke test: starts a throwaway container and verifies `zerotier-cli info`
+  reports the expected version. Log: `build.log`.
+- Verified: builds 1.16.2 from source, daemon reports `200 info <addr> 1.16.2`.
 
 ## Deploy to the VyOS router (zt1)
+
+Either point the container at GHCR (public package, no auth needed):
+
+```
+set container name zt1 image 'ghcr.io/qubex22/zerotier-docker:1.16.2'
+```
+
+or ship a locally built image over SSH with automatic rollback:
 
 ```sh
 ./deploy.sh 1.16.2
 ```
 
-`deploy.sh` streams the image to the router over SSH (`docker save | ssh vyos
-podman load`), retags it as `localhost/zerotier-docker:stable`, restarts the
-VyOS container unit and verifies the reported version — with **automatic
-rollback** to the previous image if the new one doesn't come up.
+`deploy.sh` streams the image to the router (`docker save | ssh vyos podman
+load`), retags it as `localhost/zerotier-docker:stable`, restarts the VyOS
+container unit and verifies the reported version — rolling back to the previous
+image if the new one doesn't come up.
 
-One-time VyOS setup (config mode, then `commit` + `save`):
-
-```
-set container name zt1 image 'localhost/zerotier-docker:stable'
-```
-
-The VyOS `vyos-container-zt1` unit keeps running as before; the container's
-identity persists in the existing `ZT_Path` volume (`/config/containers/zt1`).
-Rollback manually: retag `localhost/zerotier-docker:stable` to the previous
-version and restart the unit — versioned tags stay on the router.
+The container's identity persists in the existing `ZT_Path` volume
+(`/config/containers/zt1`). Rollback manually: retag the previous version as
+`stable` (or set the config image back) and restart the unit.
 
 ## Usage (generic docker)
 
@@ -77,7 +91,7 @@ docker run -d \
   --cap-add NET_ADMIN \
   --device /dev/net/tun \
   -v zerotier-data:/var/lib/zerotier-one \
-  zerotier-docker:1.16.2
+  ghcr.io/qubex22/zerotier-docker:1.16.2
 
 docker exec zerotier zerotier-cli join <network-id>
 ```
@@ -88,5 +102,4 @@ docker exec zerotier zerotier-cli join <network-id>
   [Business Source License 1.1](https://github.com/zerotier/ZeroTierOne/blob/dev/LICENSE.txt).
   This repository only contains build automation.
 - Build-time dependencies: `build-essential`, a Rust toolchain (installed via
-  rustup in the builder stage) and ~2 GB of build cache — the final image is
-  ~139 MB.
+  rustup in the builder stage); the final image is ~139 MB.
