@@ -1,8 +1,8 @@
 # zerotier-docker
 
 Container image of [ZeroTier One](https://github.com/zerotier/ZeroTierOne), built
-from the official upstream source tag — automatically via GitHub Actions
-(→ GHCR), with a local-build fallback for the home lab.
+from the official upstream source tag by **GitHub Actions**, published to **GHCR**,
+and announced as a **GitHub Release** for every new upstream version.
 
 ## Why this exists
 
@@ -26,58 +26,44 @@ ghcr.io/qubex22/zerotier-docker:latest       # most recently built version
 ```
 
 Platform: `linux/amd64` (arm64 can be enabled by adding it to `PLATFORMS` in the
-workflow; it builds under QEMU and is slow).
+workflow).
 
-## Automatic builds (GitHub Actions)
+## Automation
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml):
+[`.github/workflows/build.yml`](.github/workflows/build.yml), on a daily schedule,
+on every push to `main`, and on manual dispatch:
 
-1. Runs **daily**, on every push to `main`, and on manual dispatch.
-2. Resolves the latest stable upstream release tag via the GitHub API.
-3. Skips the build if `ghcr.io/qubex22/zerotier-docker:<version>` already exists.
-4. Otherwise builds (`--build-arg ZT_VERSION=<version>`) and pushes `<version>`
-   and `latest` to GHCR.
+1. **resolve** — latest stable upstream tag via the GitHub API; checks whether the
+   image (`:<version>`) and the release (`v<version>`) already exist.
+2. **build** — if the image is missing: compiles ZeroTier One from the tagged
+   source (incl. the Rust `zeroidc` component) and pushes `<version>` + `latest`
+   to GHCR.
+3. **release** — if the release is missing: creates GitHub Release `v<version>`
+   with the image digest, pull instructions and the upstream release notes.
+   This also backfills releases for images built before this job existed.
 
-Manual build of a specific version: **Actions → build → Run workflow**, set
-`version` (e.g. `1.16.2`) and optionally `force` to rebuild an existing tag.
+Both steps are idempotent: re-runs, duplicate schedules and unrelated pushes are
+cheap no-ops.
 
-## Local build (fallback, e.g. Unraid)
+**Manual builds:** Actions → build → *Run workflow* — optional `version`
+(e.g. `1.16.2`) and `force` to rebuild an existing tag.
 
-```sh
-./build.sh                # latest upstream stable release
-./build.sh 1.16.2         # specific version
-FORCE=1 ./build.sh        # rebuild even if the tag exists
-```
+## Deploy (VyOS router)
 
-- Idempotent: exits quickly if `zerotier-docker:<version>` already exists.
-- Compiles ZeroTier One from the release tarball (incl. the Rust-based `zeroidc`
-  component for SSO support) and produces `zerotier-docker:<version>` + `:latest`.
-- Smoke test: starts a throwaway container and verifies `zerotier-cli info`
-  reports the expected version. Log: `build.log`.
-- Verified: builds 1.16.2 from source, daemon reports `200 info <addr> 1.16.2`.
-
-## Deploy to the VyOS router (zt1)
-
-Either point the container at GHCR (public package, no auth needed):
+The package is public; podman pulls it anonymously:
 
 ```
 set container name zt1 image 'ghcr.io/qubex22/zerotier-docker:1.16.2'
+commit
+save
 ```
 
-or ship a locally built image over SSH with automatic rollback:
+The `vyos-container-zt1` unit recreates the container from the new image; the
+node identity persists in the existing `ZT_Path` volume
+(`/config/containers/zt1`).
 
-```sh
-./deploy.sh 1.16.2
-```
-
-`deploy.sh` streams the image to the router (`docker save | ssh vyos podman
-load`), retags it as `localhost/zerotier-docker:stable`, restarts the VyOS
-container unit and verifies the reported version — rolling back to the previous
-image if the new one doesn't come up.
-
-The container's identity persists in the existing `ZT_Path` volume
-(`/config/containers/zt1`). Rollback manually: retag the previous version as
-`stable` (or set the config image back) and restart the unit.
+Rollback: point the image back at the previous tag (or the official
+`zerotier/zerotier:latest`) and commit again.
 
 ## Usage (generic docker)
 
@@ -101,5 +87,4 @@ docker exec zerotier zerotier-cli join <network-id>
 - The image bundles ZeroTier One, licensed under the
   [Business Source License 1.1](https://github.com/zerotier/ZeroTierOne/blob/dev/LICENSE.txt).
   This repository only contains build automation.
-- Build-time dependencies: `build-essential`, a Rust toolchain (installed via
-  rustup in the builder stage); the final image is ~139 MB.
+- The final image is ~139 MB; the build takes a few minutes per upstream release.
